@@ -1,8 +1,14 @@
 from math import isfinite
 
+BASKET = "仓前复温筐-A"
+OPTION_KEYS = {"confidence_floor", "basket_kg", "mode", "prior_run_id"}
+MODES = {"full", "recompute", "refit"}
+# Injected by the worker only; never accepted from the request body.
+INTERNAL_KEYS = {"_prior_metrics"}
+
 
 def settings(options):
-    unknown = set(options) - {"confidence_floor", "basket_kg"}
+    unknown = set(options) - OPTION_KEYS - INTERNAL_KEYS
     if unknown:
         raise ValueError(f"未知分流参数 {', '.join(sorted(unknown))}")
     floor = options.get("confidence_floor", .72)
@@ -14,13 +20,40 @@ def settings(options):
     return floor, float(capacity)
 
 
+def validate_options(options):
+    """Reject unknown or worker-internal keys before persisting a submitted run."""
+    unknown = set(options) - OPTION_KEYS
+    if unknown:
+        raise ValueError(f"未知分流参数 {', '.join(sorted(unknown))}")
+    mode_of(options)
+
+
+def mode_of(options):
+    mode = options.get("mode", "full")
+    if mode not in MODES:
+        raise ValueError("mode 须为 full、recompute 或 refit")
+    prior = options.get("prior_run_id")
+    if mode in {"recompute", "refit"}:
+        if not isinstance(prior, str) or not prior.isalnum() or len(prior) != 32:
+            raise ValueError("recompute/refit 模式需要 prior_run_id")
+        return mode, prior
+    if prior is not None:
+        raise ValueError("full 模式不接受 prior_run_id")
+    return mode, None
+
+
 def fill_basket(eligible, capacity):
-    remaining = capacity
+    """Fill one shift basket from strongest evidence down, parking the overflow."""
+    remaining = max(0.0, float(capacity))
     order = sorted(eligible, key=lambda pair: (-pair[0], pair[1]["mass_kg"], pair[1]["case_id"]))
+    rank = 0
     for _, item in order:
         if item["mass_kg"] > remaining + 1e-9:
             item["action"] = "park_next_tempering"
+            item.pop("basket", None)
+            item.pop("basket_rank", None)
         else:
-            item.update(action="send_tempering", basket="仓前复温筐-A")
+            item.update(action="send_tempering", basket=BASKET, basket_rank=rank)
+            rank += 1
             remaining -= item["mass_kg"]
-    return round(max(0, remaining), 4)
+    return round(max(0.0, remaining), 4)

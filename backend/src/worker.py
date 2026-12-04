@@ -5,14 +5,33 @@ from time import sleep
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
+from src.business.basket import mode_of
 from src.business.model import calculate
 from src.datasets import read_dataset
 from src.queue import wait_for_work
-from src.runs import claim_run, finish_run
+from src.runs import claim_run, finish_run, lineage_compatible, prior_succeeded_run
 from src.settings import HEARTBEAT
 from src.storage import engine
 
 LOG = logging.getLogger(__name__)
+
+
+def prepare_options(conn, dataset_id, options):
+    """Resolve the model a recompute/refit run must reuse.
+
+    recompute reuses the frozen fitted model and its held-out predictions;
+    refit rebuilds the model on the corrected training evidence.
+    """
+    mode, prior_id = mode_of(options)
+    if mode == "full":
+        return dict(options)
+    prior = prior_succeeded_run(conn, prior_id)
+    if not lineage_compatible(conn, prior, dataset_id):
+        raise ValueError("原计算与本数据集版本不同源，无法沿用原预测")
+    metrics = (prior["result"] or {}).get("metrics") or {}
+    if "history_signature" not in metrics or "held_out_predictions" not in metrics:
+        raise ValueError("原计算缺少可复用的模型签名，请提交 full 计算")
+    return {**options, "_prior_metrics": metrics}
 
 
 def evaluate(rows, options):
@@ -39,7 +58,9 @@ def process_once():
     result = None
     error_message = None
     try:
-        result = evaluate(rows, job["options"])
+        with engine.connect() as conn:
+            options = prepare_options(conn, job["dataset_id"], job["options"])
+        result = evaluate(rows, options)
     except ValueError as error:
         error_message = str(error)[:1000]
     except Exception:

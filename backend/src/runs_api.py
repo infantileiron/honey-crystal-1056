@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 
+from src.business.basket import validate_options
 from src.contracts import StartRun
 from src.datasets import datasets
 from src.queue import notify_worker
@@ -11,17 +12,24 @@ from src.storage import engine
 router = APIRouter(prefix="/api")
 
 
-def require_run(conn, run_id, succeeded=False):
+def require_run(conn, run_id, succeeded=False, current=False):
     run = read_run(conn, run_id)
     if run is None:
         raise HTTPException(404, "Run not found")
     if succeeded and run["status"] != "succeeded":
         raise HTTPException(409, "A successful calculation is required")
+    if current and run.get("dataset_current") is False:
+        raise HTTPException(409, f"This plan was superseded by dataset version "
+                                f"{run.get('dataset_superseded_by')}")
     return run
 
 
 @router.post("/runs", status_code=202)
 def submit_run(payload: StartRun, actor=Depends(require_role("analyst"))):
+    try:
+        validate_options(payload.options)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
     with engine.begin() as conn:
         found = conn.execute(select(datasets.c.id).where(datasets.c.id == payload.dataset_id)).scalar()
         if found is None:

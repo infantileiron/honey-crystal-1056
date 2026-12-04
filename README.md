@@ -45,6 +45,7 @@ NGINX 提供本机 HTTP 入口，PostgreSQL 保存数据版本、计算和签审
 | 读取字段与业务说明 | `GET /api/profile` |
 | 读取样本版本和记录 | `GET /api/datasets`、`GET /api/datasets/{dataset_id}/rows` |
 | 导入版本 | `POST /api/datasets`，请求体 UTF-8 CSV，头 `Content-Type: text/csv` 与 `X-Dataset-Name` |
+| 更正历史测项或盲评标签 | `POST /api/datasets/{dataset_id}/corrections`，JSON 为 `{"case_id":"MH-H016","changes":{"review_label":"hold"},"note":"复核盲评标签","recalculate":true}`；查阅 `GET /api/datasets/{dataset_id}/corrections` |
 | 提交计算 | `POST /api/runs`，JSON 为 `{"dataset_id":"…","options":{}}` |
 | 轮询实算和查阅交接清单 | `GET /api/runs/{run_id}`、`GET /api/plans/{run_id}` |
 | 记录复核 | `POST /api/plans/{run_id}/review`，JSON 为 `{"decision":"approved","note":"已核对明细"}`，退回用 `returned` |
@@ -52,6 +53,26 @@ NGINX 提供本机 HTTP 入口，PostgreSQL 保存数据版本、计算和签审
 
 数据导入按内容哈希去重。CSV 须包含下列字段和唯一的 `case_id`。
 `cohort` 接受 `history`（参考或训练）和 `candidate`（待计算）。
+
+### 更正与版本
+
+更正按原批号 `case_id` 追加一个新版本，只允许改四个显微测项和 `review_label`；
+`supply_week` 等批周归属不可更改。新版本按版本链继承同一套盲评底档，旧版本的草单在大版本
+更新后不能再签发，但已签发清单的筐位继续占用。
+
+更正落在留出批周时，`effect` 为 `recompute_scores`，`recalculate` 为
+`{"mode":"recompute","prior_run_id":…}`：沿用原拟合模型和原预测，仅重算评分。
+更正落在训练批周时，`effect` 为 `refit_model`，`recalculate` 为
+`{"mode":"refit","prior_run_id":…}`：按新证据重拟模型并按新模型重排待签批次的筐位。
+若把训练批周的更正交给 `recompute`，计算会直接失败，避免沿用过期模型。
+
+### 筐位与签发
+
+签发以单个批次为单位预占筐位（`basket_reservations`），同一 `case_id` 只计一次质量：
+重排后的新草单再签已签发批次不会重复扣容量。并发签发在筐级事务锁下判定，超筐的签发返回
+409 并附带 `X-Basket-Capacity-KG`／`X-Basket-Occupied-KG`／`X-Basket-Requested-KG`；
+审批与预占在同一事务内，冲突时整体回滚，不会留下无容量的签发记录。
+`GET /api/plans/{run_id}` 的 `basket_ledger` 展示容量、已占、余量与已签批号。
 
 | 字段 | 类型 |
 |---|---|
@@ -68,6 +89,9 @@ NGINX 提供本机 HTTP 入口，PostgreSQL 保存数据版本、计算和签审
 
 - `confidence_floor` 最小单类概率，范围 0.5–0.999，默认 0.72。
 - `basket_kg` 当班复温筐容量，正数，默认 65 千克。
+- `mode` 计算模式：`full`（默认，重新拟合）、`recompute`（沿用 `prior_run_id` 的模型与原预测，
+  只重算评分）、`refit`（按 `prior_run_id` 的留出划分重拟模型并重排筐位）。后两者必须带
+  同源底档的 `prior_run_id`。
 
 计算状态为 `queued`、`running`、`succeeded`、`failed`。
 计算失败通过 run 的 `error` 返回，修正输入后可提交新 run。

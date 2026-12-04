@@ -20,5 +20,7 @@ PROFILE = {
     "options": {
         "confidence_floor": "最小单类概率，范围 0.5–0.999，默认 0.72。",
         "basket_kg": "当班复温筐容量，正数，默认 65 千克。",
+        "mode": "计算模式：full（默认重拟合）、recompute（沿用原模型与预测，仅重算评分）、refit（按新证据重拟模型并重排筐位）。",
+        "prior_run_id": "recompute/refit 需指向同源底档上一次成功的计算。",
     },
 }
